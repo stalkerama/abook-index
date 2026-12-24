@@ -1,3 +1,5 @@
 # Application updates
 
-This directory is reserved for versioned ABook Index update distribution metadata and release checksums. Application update packages are distributed as GitHub Release assets. The private development repository and installer source are not published here.
+Versioned update packages are distributed as GitHub Release assets. Stable installations check public stable releases. Release-candidate installations additionally check `beta.json`, which points to the explicitly selected public beta release tag. The pointer is updated only after the corresponding release asset is uploaded and verified.
+
+No private development checkout, installed configuration, catalog, or credentials are published here.
