@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ABook Discussions
 // @namespace    https://abook.link/userscripts/discussions
-// @version      1.3.15
+// @version      1.3.16
 // @description  Recent posts from selected boards, plus replies to book releases.
 // @match        https://abook.link/*
 // @run-at       document-start
@@ -424,7 +424,7 @@
     let captured = false;
     pending = true;
     more.disabled = refresh.disabled = true;
-    status.textContent = found.size ? (reset ? 'Refreshing.' : 'Loading older threads.') : 'Loading discussions.';
+    status.textContent = found.size ? (reset ? 'Refreshing…' : 'Loading older threads…') : 'Loading discussions…';
     try {
       if (!tagsLoaded) {
         const visible = await visibleTags(signal);
@@ -498,10 +498,10 @@
         draw();
         captured = reset;
         current = next;
-        status.textContent = found.size ? found.size + ' threads � newest activity first' : 'Loading discussions.';
+        status.textContent = found.size ? found.size + ' threads · newest activity first' : 'Loading discussions.';
       }
-      status.textContent = found.size ? found.size + ' threads � newest activity first' +
-        (!matches && next ? ' � No matches in this batch.' : '') :
+      status.textContent = found.size ? found.size + ' threads · newest activity first' +
+        (!matches && next ? ' · No matches in this batch.' : '') :
         next ? 'No matches in this batch. Try Load older threads.' : 'No matching discussions.';
     } catch (error) {
       if (token !== generation || !isFeed()) return;
