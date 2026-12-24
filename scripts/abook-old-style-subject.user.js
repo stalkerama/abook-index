@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ABook Old Style Subject
 // @namespace    https://abook.link/
-// @version      1.0.3
+// @version      1.0.4
 // @description  Restore the original subject in the visible discussion heading.
 // @match        https://abook.link/*
 // @run-at       document-idle
@@ -41,7 +41,7 @@
 
         // Flarum can briefly show the previous browser title on in-app navigation.
         // Match the current post's title, author and year before using it.
-        const [author, ...metadata] = line.textContent.trim().split(/\s*�\s*/);
+        const [author, ...metadata] = line.textContent.trim().split(/\s*·\s*/);
         const prefix = author + ' - ';
         if (!author || !subject.startsWith(prefix)) return;
         const year = metadata.find(value => /^\d{4}$/.test(value));
