@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         ABook - Open Requests
+// @name         ABook Open Requests
 // @namespace    abook-requests-open
-// @version      1.2.1
+// @version      1.2.2
 // @description  Open the ABook Requests section with the Open filter selected.
 // @match        https://abook.link/*
 // @run-at       document-start
