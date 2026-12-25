@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ABook Discussions
 // @namespace    https://abook.link/userscripts/discussions
-// @version      1.3.16
+// @version      1.3.17
 // @description  Recent posts from selected boards, plus replies to book releases.
 // @match        https://abook.link/*
 // @run-at       document-start
@@ -13,8 +13,11 @@
 
 (() => {
   'use strict';
-  if (window.__abookDiscussions135) return;
-  window.__abookDiscussions135 = true;
+  // Keep a stable guard across future versions and honor earlier installed copies.
+  const legacyGuard = '__abookDiscussions135';
+  if (window.__abookDiscussions || window[legacyGuard]) return;
+  window.__abookDiscussions = '1.3.17';
+  window[legacyGuard] = true;
   const route = '/all?abookDiscussions=1';
   let ownedEntry;
   const onIndex = /^\/all\/?$/;
@@ -30,6 +33,17 @@
     // native search has a different entry or explicit search parameters.
     if (entry === ownedEntry && (params.has('q') || params.has('search'))) ownedEntry = undefined;
     return Boolean(ownedEntry && entry === ownedEntry && !params.size);
+  }
+  // Optional local exception for an explicitly selected tag visible to this account.
+  // Set abookDiscussions.allowedHiddenTag.<account-id> to its exact numeric tag ID.
+  // No hidden-board names or IDs are bundled, and forum permissions remain authoritative.
+  function localBoardException(tag) {
+    const account = readSession().id;
+    if (!account) return false;
+    try {
+      const id = localStorage.getItem('abookDiscussions.allowedHiddenTag.' + account);
+      return /^\d+$/.test(id || '') && id === String(tag?.id);
+    } catch { return false; }
   }
   const excludedThreadTitles = new Set(['count to one million using pictures']);
   const navSelector = 'nav.abook-nav[aria-label="Main"]';
@@ -69,13 +83,23 @@
     }
     return parents;
   };
+  const hiddenBoard = tag => tag?.attributes?.isHidden === true ||
+    labels(tag).some(label => label === 'hidden' || label.startsWith('hidden '));
+  const allowedBoard = (tag,tags) => localBoardException(tag) ||
+    !lineage(tag,tags).some(hiddenBoard);
+  function leafBoards(boards,tags) {
+    const parentIds = new Set(boards.flatMap(tag => lineage(tag,tags).slice(1).map(parent => parent.id)));
+    return boards.filter(tag => !parentIds.has(tag.id));
+  }
   function classify(discussion, tags, number) {
     const attached = rel(discussion, 'tags');
     if (!Array.isArray(attached)) return null;
     const boards = attached.map(({ id }) => tags.get(String(id))).filter(Boolean);
-    if (boards.some((tag) => is(both, tag))) return 'discussion';
-    const parentIds = new Set(boards.flatMap((tag) => lineage(tag, tags).slice(1).map((parent) => parent.id)));
-    const leaves = boards.filter((tag) => !parentIds.has(tag.id));
+    if (!boards.length || boards.length !== attached.length) return null;
+    const leaves = leafBoards(boards,tags);
+    // A mixed public/hidden discussion must not leak into this feed.
+    if (!leaves.length || leaves.some(tag => !allowedBoard(tag,tags))) return null;
+    if (leaves.some(tag => localBoardException(tag)) || boards.some(tag => is(both,tag))) return 'discussion';
     const unrelated = leaves.some((tag) => lineage(tag, tags).some((t) => is(outside, t)));
     return !unrelated && number > 1 && Number(discussion.attributes?.commentCount) > 1 && leaves.some((tag) => lineage(tag, tags).some((t) => is(release, t)))
       ? 'release' : null;
@@ -96,6 +120,15 @@
       return { signedIn: false, cutoff: 0 };
     }
   }
+  let confirmedAccount;
+  const confirmedReads = new Map();
+  function readPosition(account,id) {
+    if (confirmedAccount !== account) {
+      confirmedAccount = account;
+      confirmedReads.clear();
+    }
+    return confirmedReads.get(String(id)) || 0;
+  }
   function rows(page, tags) {
     const read = readSession();
     const people = new Map();
@@ -104,8 +137,8 @@
       if (item.type === 'users') people.set(String(item.id), item.attributes);
     }
     return page.data.flatMap((d) => {
-      if (excludedThreadTitles.has(normalize(a.title))) return [];
       const a = d.attributes || {};
+      if (excludedThreadTitles.has(normalize(a.title))) return [];
       const number = Number(a.lastPostNumber || (Number(a.commentCount) === 1 ? 1 : 0));
       if (d.type !== 'discussions' || a.isHidden || !/^\d+$/.test(String(d.id)) || !Number.isSafeInteger(number) || number < 1) return [];
       const kind = classify(d, tags, number);
@@ -116,13 +149,15 @@
       const ownLatest = Boolean(read.id && userId != null && String(userId) === read.id);
       const person = people.get(String(userId));
       const boards = (rel(d, 'tags') || []).map(({id}) => tags.get(String(id))).filter(Boolean);
-      const leaf = boards.find((t) => is(both,t)) ||
-        boards.find((t) => !boards.some((other) => lineage(other, tags).slice(1).some((parent) => parent.id === t.id)));
-      const position = Number(a.lastReadPostNumber ?? 0);
+      const leaves = leafBoards(boards,tags);
+      const leaf = leaves.find(t => localBoardException(t) || is(both,t)) || leaves[0];
+      const slug = leaf?.attributes?.slug;
+      const position = Math.max(Number(a.lastReadPostNumber ?? 0) || 0,readPosition(read.id,d.id));
       const hasReadState = read.signedIn || a.lastReadPostNumber != null;
       const unread = !ownLatest && hasReadState && timestamp > read.cutoff && number > position;
       return [{id:String(d.id), number, timestamp, unread, href:'/d/' + d.id + '/' + number,
         title:a.title || 'Untitled discussion', board:leaf?.attributes?.name || '',
+        boardHref:typeof slug === 'string' && slug ? '/t/' + encodeURIComponent(slug) : '',
         replies:Math.max(0,(Number(a.commentCount)||1)-1), author:person?.displayName || person?.username || ''}];
     });
   }
@@ -176,7 +211,10 @@
     '#abook-discussions .meta,#abook-discussions small{display:block}' +
     '#abook-discussions time{white-space:nowrap}' +
     '#abook-discussions .abd-unread .name{font-weight:700}' +
-    '#abook-discussions .abd-unread-label{font-size:.8em;font-weight:600;color:var(--link-color,inherit)}' +
+    '#abook-discussions .abd-unread-label{font:inherit;font-size:.8em;font-weight:600;color:var(--link-color,inherit);border:0;padding:0;background:transparent;cursor:pointer}' +
+    '#abook-discussions .abd-unread-label:hover:not(:disabled),#abook-discussions .meta a:hover{text-decoration:underline}' +
+    '#abook-discussions .abd-unread-label:focus-visible{outline:2px solid var(--text-color,CanvasText);outline-offset:3px}' +
+    '#abook-discussions .abd-unread-label:disabled{opacity:.55;cursor:wait}' +
     '#abook-discussions .abd-state{width:5rem;white-space:nowrap}' +
     '#abook-discussions [role=status]{min-height:1.5em}' +
     '#abook-discussions .abd-older{margin-top:.75rem;background:var(--abd-accent,#e4b84b);border:1px solid var(--abd-accent,#e4b84b);color:#191408;font-weight:650}' +
@@ -244,15 +282,25 @@
       const link = el('a',row.title);
       link.className = 'abook-row-link name';
       link.href = row.href;
-      const board = el('div',row.board);
+      const board = el('div');
       board.className = 'meta';
+      if (row.boardHref) {
+        const boardLink = el('a',row.board);
+        boardLink.href = row.boardHref;
+        board.append(boardLink);
+      } else board.textContent = row.board;
       const state = el('td');
       state.className = 'abd-state';
       topic.append(link);
       if (row.unread) {
         tr.classList.add('abd-unread');
-        const badge = el('span','Unread');
+        const badge = el('button','Unread');
+        badge.type = 'button';
         badge.className = 'abd-unread-label';
+        badge.title = 'Mark this discussion as read';
+        badge.setAttribute('aria-label','Mark as read: ' + row.title);
+        badge.disabled = markingRead.has(row.id);
+        badge.addEventListener('click',() => markRead(row,badge));
         state.append(badge);
       }
       topic.append(board);
@@ -298,15 +346,79 @@
     return tags.values();
   }
   function boardFilter(tags, mode = 'all') {
-    return [...new Set([...tags.values()].filter(tag =>
-      (mode !== 'release' && is(both, tag)) ||
-      (mode !== 'discussion' && !is(outside,tag) && lineage(tag,tags).some(parent => is(release,parent))))
+    return [...new Set([...tags.values()].filter(tag => allowedBoard(tag,tags) && (
+      (mode !== 'release' && (is(both,tag) || localBoardException(tag))) ||
+      (mode !== 'discussion' && !is(outside,tag) && lineage(tag,tags).some(parent => is(release,parent)))))
       .map(tag => tag.attributes?.slug).filter(slug => typeof slug === 'string' && slug && !slug.includes(',')))].join(',');
   }
 
   const badgeInterval = 30_000;
   const badgeLimit = 50;
   let badgeAccount, badgeScope, badgeLabel = '', badgeCheckedAt = -Infinity, badgeBusy = false, badgeController;
+  let badgeRows = new Map();
+  const markingRead = new Set();
+  function removeConfirmedReads(unread,account) {
+    for (const [id,row] of unread) if (row.number <= readPosition(account,id)) unread.delete(id);
+    return unread;
+  }
+  function updateBadge(unread,account) {
+    badgeAccount = account;
+    badgeRows = removeConfirmedReads(new Map(unread),account);
+    badgeLabel = badgeRows.size ? String(badgeRows.size) : '';
+    paintBadge();
+  }
+  async function markRead(row,button) {
+    const account = readSession().id;
+    if (!account || !row.unread || markingRead.has(row.id)) return;
+    markingRead.add(row.id);
+    button.disabled = true;
+    try {
+      const app = window.flarum?.core?.app ?? window.app;
+      if (typeof app?.request !== 'function') throw Error('The forum is not ready. Try again.');
+      const api = app.forum?.attribute?.('apiUrl') || '/api';
+      const url = new URL(api.replace(/\/$/,'') + '/discussions/' + row.id,location.origin);
+      if (url.origin !== location.origin || url.pathname !== '/api/discussions/' + row.id)
+        throw Error('Unexpected forum API address.');
+      const result = await app.request({method:'PATCH',url:url.href,body:{data:{
+        type:'discussions',id:row.id,attributes:{lastReadPostNumber:row.number}
+      }}});
+      const data = result?.data;
+      const attrs = data?.attributes || {};
+      const confirmed = Number(attrs.lastReadPostNumber);
+      if (data?.type !== 'discussions' || String(data.id) !== row.id ||
+          !Number.isSafeInteger(confirmed) || confirmed < row.number) throw Error('The forum did not confirm that the discussion was read.');
+      if (readSession().id !== account) return;
+      const position = Math.max(readPosition(account,row.id),confirmed);
+      confirmedReads.set(row.id,position);
+      try { app.store?.pushPayload?.(result); } catch { /* The server already confirmed the read. */ }
+      const latest = found.get(row.id);
+      if (latest && Number(attrs.lastPostNumber) > latest.number) {
+        latest.number = Number(attrs.lastPostNumber);
+        latest.href = '/d/' + row.id + '/' + latest.number;
+        latest.timestamp = Date.parse(attrs.lastPostedAt || '') || latest.timestamp;
+      }
+      if (latest && latest.number <= position) {
+        if (unreadOnly) found.delete(row.id);
+        else latest.unread = false;
+      }
+      if (badgeAccount === account) {
+        const counted = badgeRows.get(row.id);
+        const newest = Number(attrs.lastPostNumber);
+        if (counted && newest > position && newest > counted.number) {
+          badgeRows.set(row.id,{...counted,number:newest});
+        }
+        updateBadge(badgeRows,account);
+      }
+      if (isFeed() && !pending) status.textContent = unreadOnly ?
+        (found.size ? found.size + (found.size === 1 ? ' unread thread' : ' unread threads') : 'No unread discussions.') :
+        found.size + ' threads � newest activity first';
+    } catch (error) {
+      if (isFeed() && readSession().id === account) status.textContent = 'Could not mark as read: ' + (error.message || 'Please try again.');
+    } finally {
+      markingRead.delete(row.id);
+      if (isFeed()) draw();
+    }
+  }
   function paintBadge(link = document.getElementById('abook-discussions-link')) {
     if (!link) return;
     let badge = link.querySelector('.abd-unread-badge');
@@ -365,7 +477,7 @@
           if (!page.links?.next && (Number.isFinite(total) ? offset >= total : page.data.length < badgeLimit)) break;
         }
       }
-      return current() && !signal.aborted ? unread : null;
+      return current() && !signal.aborted ? removeConfirmedReads(unread,readSession().id) : null;
   }
 
   async function checkBadge() {
@@ -374,6 +486,7 @@
     if (account !== badgeAccount) {
       badgeAccount = account;
       badgeScope = undefined;
+      badgeRows.clear();
       badgeLabel = '';
       badgeCheckedAt = -Infinity;
       paintBadge();
@@ -394,7 +507,7 @@
       }
       const unread = await collectUnread(badgeScope,ac.signal,() => !document.hidden && readSession().id === account);
       if (!unread) return;
-      badgeLabel = unread.size ? String(unread.size) : '';
+      updateBadge(unread,account);
     } catch {
       // Keep the last verified count during brief network failures.
     } finally {
@@ -424,7 +537,7 @@
     let captured = false;
     pending = true;
     more.disabled = refresh.disabled = true;
-    status.textContent = found.size ? (reset ? 'Refreshing…' : 'Loading older threads…') : 'Loading discussions…';
+    status.textContent = found.size ? (reset ? 'Refreshing.' : 'Loading older threads.') : 'Loading discussions.';
     try {
       if (!tagsLoaded) {
         const visible = await visibleTags(signal);
@@ -456,11 +569,9 @@
         for (const [id,row] of unread) found.set(id,row);
         draw();
         status.textContent = unread.size ? unread.size + (unread.size === 1 ? ' unread thread' : ' unread threads') : 'No unread discussions.';
-        badgeAccount = account;
         badgeScope = scope;
-        badgeLabel = unread.size ? String(unread.size) : '';
+        updateBadge(unread,account);
         badgeCheckedAt = Date.now();
-        paintBadge();
         return;
       }
       let matches = 0;
@@ -498,10 +609,10 @@
         draw();
         captured = reset;
         current = next;
-        status.textContent = found.size ? found.size + ' threads · newest activity first' : 'Loading discussions.';
+        status.textContent = found.size ? found.size + ' threads � newest activity first' : 'Loading discussions.';
       }
-      status.textContent = found.size ? found.size + ' threads · newest activity first' +
-        (!matches && next ? ' · No matches in this batch.' : '') :
+      status.textContent = found.size ? found.size + ' threads � newest activity first' +
+        (!matches && next ? ' � No matches in this batch.' : '') :
         next ? 'No matches in this batch. Try Load older threads.' : 'No matching discussions.';
     } catch (error) {
       if (token !== generation || !isFeed()) return;
