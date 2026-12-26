@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Abook Discussion Board Colors
-// @version      3.0.2
-// @description  Color-codes discussion board links on abook.link
+// @version      3.0.3
+// @description  Color-codes discussion board links on abook.link. By Danneauxs
+// @author       Danneauxs
 // @match        https://abook.link/*
 // @run-at       document-idle
 // @grant        GM_addStyle
